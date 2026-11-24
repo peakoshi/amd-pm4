@@ -1,0 +1,47 @@
+[package]
+name = "amd-pm4"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Safe AMD gfx7 PM4 command-stream framing, decoding, builder, IB walker, and register shadow state"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/peakoshi/amd-pm4"
+readme = "README.md"
+keywords = ["amd", "pm4", "gpu", "gfx7", "graphics"]
+categories = ["graphics", "parsing", "hardware-support"]
+include = [
+    "/src",
+    "/data/generated.rs",
+    "/data/gfx7.txt",
+    "/benches",
+    "/README.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/CHANGELOG.md",
+]
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+criterion = "0.5"
+proptest = "1"
+
+[[bench]]
+name = "streams"
+harness = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
