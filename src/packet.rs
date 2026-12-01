@@ -202,43 +202,22 @@ impl<'a> Packets<'a> {
         }
     }
 
-    /// Begins framing at `offset` within `words`, reporting buffer-relative offsets.
-    #[must_use]
-    pub(crate) const fn from_offset(words: &'a [u32], offset: usize) -> Self {
-        let offset = if offset <= words.len() {
-            offset
-        } else {
-            words.len()
-        };
-        Self {
-            words,
-            offset,
-            failed: false,
-        }
-    }
-
     /// Returns the offset of the next header, in dwords.
     #[must_use]
     pub const fn position(&self) -> usize {
         self.offset
     }
-
-    #[cold]
-    fn fail(&mut self, error: ParseError) -> Result<Packet<'a>, ParseError> {
-        self.failed = true;
-        Err(error)
-    }
 }
 
-impl<'a> Iterator for Packets<'a> {
-    type Item = Result<Packet<'a>, ParseError>;
+impl<'a> Packet<'a> {
+    #[inline]
+    pub(crate) fn frame_at(words: &'a [u32], offset: usize) -> Option<Result<Self, ParseError>> {
+        let (&raw_header, remaining) = words.get(offset..)?.split_first()?;
+        Some(Self::frame(remaining, offset, raw_header))
+    }
 
     #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.failed {
-            return None;
-        }
-        let raw_header = *self.words.get(self.offset)?;
+    fn frame(remaining: &'a [u32], offset: usize, raw_header: u32) -> Result<Self, ParseError> {
         let count = ((raw_header >> 16) & 0x3fff) as usize + 1;
         let (header, payload_len) = match raw_header >> 30 {
             0 => (
@@ -262,32 +241,40 @@ impl<'a> Iterator for Packets<'a> {
                 if raw_header == 0xffff_1000 { 0 } else { count },
             ),
             _ => {
-                return Some(self.fail(ParseError::UnsupportedType {
-                    offset: self.offset,
+                return Err(ParseError::UnsupportedType {
+                    offset,
                     header: raw_header,
-                }));
+                });
             }
         };
-        // A found header implies offset < len, so adding its one dword is safe.
-        let start = self.offset + 1;
-        let Some(end) = start
-            .checked_add(payload_len)
-            .filter(|end| *end <= self.words.len())
-        else {
-            return Some(self.fail(ParseError::Truncated {
-                offset: self.offset,
-                expected_dwords: payload_len,
-                available_dwords: self.words.len() - start,
-            }));
-        };
-        let packet = Packet {
-            offset: self.offset,
+        let payload = remaining.get(..payload_len).ok_or(ParseError::Truncated {
+            offset,
+            expected_dwords: payload_len,
+            available_dwords: remaining.len(),
+        })?;
+        Ok(Self {
+            offset,
             raw_header,
             header,
-            payload: &self.words[start..end],
-        };
-        self.offset = end;
-        Some(Ok(packet))
+            payload,
+        })
+    }
+}
+
+impl<'a> Iterator for Packets<'a> {
+    type Item = Result<Packet<'a>, ParseError>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let packet = Packet::frame_at(self.words, self.offset)?;
+        match packet {
+            Ok(packet) => self.offset += packet.dwords(),
+            Err(_) => self.failed = true,
+        }
+        Some(packet)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -1761,6 +1748,35 @@ mod tests {
         assert_eq!(packets[0].payload.len(), 0);
         assert_eq!(packets[1].decode().unwrap(), Decoded::Nop(&[]));
         assert_eq!(packets[2].decode().unwrap(), Decoded::Nop(&words[3..]));
+    }
+
+    #[test]
+    fn type_zero_max_count_borrows_exactly_its_payload() {
+        let count = crate::builder::MAX_PAYLOAD_DWORDS;
+        let mut words = vec![0; count + 2];
+        words[0] = 0x3fff_a000;
+        words[count + 1] = 0xbfff_ffff;
+
+        let mut parser = Packets::new(&words);
+        let packet = parser.next().unwrap().unwrap();
+        let Decoded::Type0 { base, values } = packet.decode().unwrap() else {
+            panic!("expected consecutive register writes");
+        };
+        assert_eq!(base, 0xa000);
+        assert_eq!(values.len(), count);
+        assert!(core::ptr::eq(values.as_ptr(), words[1..].as_ptr()));
+        assert_eq!(parser.position(), count + 1);
+        assert_eq!(parser.next().unwrap().unwrap().decode(), Ok(Decoded::Type2));
+        assert!(parser.next().is_none());
+
+        assert_eq!(
+            Packets::new(&words[..count]).next(),
+            Some(Err(ParseError::Truncated {
+                offset: 0,
+                expected_dwords: count,
+                available_dwords: count - 1,
+            }))
+        );
     }
 
     #[test]

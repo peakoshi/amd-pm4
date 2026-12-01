@@ -21,7 +21,7 @@ include = [
 ]
 
 [dependencies]
-thiserror = "2"
+thiserror = { version = "2", default-features = false }
 
 [dev-dependencies]
 criterion = "0.5"

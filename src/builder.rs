@@ -3,6 +3,9 @@
 //! Fixed sinks and wire planning allocate nothing. A guest-memory adapter can
 //! implement [`CommandSink`] through checked writes instead of borrowing guest memory.
 
+use alloc::collections::TryReserveError;
+use alloc::vec::Vec;
+
 use crate::packet::{
     AcquireMem, ConstantEngine, CopyData, CounterEngine, Decoded, Dispatch, DmaData, Draw,
     EventWrite, Fence, FenceKind, IndirectBuffer, Opcode, RegisterWrites, ReleaseMem, SurfaceSync,
@@ -85,7 +88,7 @@ fn inconsistent(field: &'static str) -> BuildError {
     BuildError::InconsistentFields(field)
 }
 #[cold]
-fn allocation(_: std::collections::TryReserveError) -> BuildError {
+fn allocation(_: TryReserveError) -> BuildError {
     BuildError::Allocation
 }
 

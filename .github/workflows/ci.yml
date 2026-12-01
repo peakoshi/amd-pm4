@@ -47,7 +47,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.94"
+          targets: thumbv7em-none-eabi
       - run: cargo build --lib
+      - run: cargo check --lib --target thumbv7em-none-eabi
 
   package:
     name: Package

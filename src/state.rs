@@ -5,6 +5,10 @@
 //! memory, context shadowing, or memory effects. Unknown packets are events that
 //! a renderer must resolve before trusting subsequent state.
 
+use alloc::{boxed::Box, vec};
+use core::iter::{Enumerate, FusedIterator};
+use core::slice::Iter;
+
 use crate::packet::{DecodeError, Decoded, Packet, RegisterWrites};
 use crate::registers::RegisterSpace;
 
@@ -284,7 +288,7 @@ impl StateTracker {
             return None;
         }
         let index = dense_base(space) + offset;
-        (self.known[index / 64] & (1 << (index % 64)) != 0).then_some(self.values[index])
+        (self.known[index / 64] & (1 << (index % 64)) != 0).then(|| self.values[index])
     }
 
     /// Read sixteen shader user-data registers, using zero for unknown or out-of-range slots.
@@ -486,10 +490,12 @@ impl StateTracker {
     pub fn apply_decoded(&mut self, command: Decoded<'_>) -> Result<(), StateError> {
         match command {
             Decoded::Registers(write) => {
-                if write.index != 0 && self.indexed_policy == IndexedPolicy::Reject {
-                    return Err(index_error(write.index));
+                if write.index != 0 {
+                    if self.indexed_policy == IndexedPolicy::Reject {
+                        return Err(index_error(write.index));
+                    }
+                    let _ = register_selection(write)?;
                 }
-                let _ = register_selection(write)?;
                 self.write(write.space, write.offset, write.values)?;
             }
             Decoded::Type0 { base, values } => self.write_absolute(base, values)?,
@@ -668,7 +674,7 @@ pub struct RegisterChange {
 pub struct KnownRegisters<'a> {
     space: RegisterSpace,
     values: &'a [u32],
-    words: std::iter::Enumerate<std::slice::Iter<'a, u64>>,
+    words: Enumerate<Iter<'a, u64>>,
     word: usize,
     remaining: u64,
 }
@@ -696,7 +702,7 @@ impl Iterator for KnownRegisters<'_> {
     }
 }
 
-impl std::iter::FusedIterator for KnownRegisters<'_> {}
+impl FusedIterator for KnownRegisters<'_> {}
 
 /// Sparse bitset iteration over changed registers.
 #[derive(Clone)]
@@ -747,7 +753,7 @@ impl Iterator for DirtyRegisters<'_> {
     }
 }
 
-impl std::iter::FusedIterator for DirtyRegisters<'_> {}
+impl FusedIterator for DirtyRegisters<'_> {}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

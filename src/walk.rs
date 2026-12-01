@@ -3,7 +3,9 @@
 //! This is a packet front end, not a GPU executor. Caller decisions evaluate
 //! predicates, while waits, memory effects and inter-engine ordering remain events.
 
-use crate::packet::{DecodeError, Decoded, IndirectBuffer, Packet, Packets, ParseError};
+use core::error::Error;
+
+use crate::packet::{DecodeError, Decoded, IndirectBuffer, Packet, ParseError};
 
 /// Maximum active command frames including the root.
 pub const MAX_DEPTH: usize = 32;
@@ -31,7 +33,7 @@ pub struct IbRead {
 /// repeated addresses. No guest code may run while snapshots are borrowed.
 pub trait MemoryReader {
     /// Concrete read failure.
-    type Error: std::error::Error + 'static;
+    type Error: Error + 'static;
     /// Read the requested VMID/address and retain a stable command snapshot.
     fn read_ib(&self, request: IbRead) -> Result<&[u32], Self::Error>;
 }
@@ -234,7 +236,7 @@ pub enum WalkStep<'a> {
 /// Attributed traversal failures; caller API misuse is recoverable.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum WalkError<E: std::error::Error + 'static> {
+pub enum WalkError<E: Error + 'static> {
     /// Invalid configured depth or cache-control mask.
     #[error("invalid PM4 walk limits/policy")]
     Limits,
@@ -244,6 +246,7 @@ pub enum WalkError<E: std::error::Error + 'static> {
         /// Packet origin.
         location: Location,
         /// Parser detail.
+        #[source]
         error: ParseError,
     },
     /// Malformed known payload.
@@ -252,6 +255,7 @@ pub enum WalkError<E: std::error::Error + 'static> {
         /// Packet origin.
         location: Location,
         /// Decoder detail.
+        #[source]
         error: DecodeError,
     },
     /// Snapshot read failed.
@@ -260,6 +264,7 @@ pub enum WalkError<E: std::error::Error + 'static> {
         /// IB packet origin.
         location: Location,
         /// Reader detail.
+        #[source]
         error: E,
     },
     /// Reader returned a different size.
@@ -268,6 +273,9 @@ pub enum WalkError<E: std::error::Error + 'static> {
     /// Recursive call exceeds depth.
     #[error("IB depth exceeded at {0:?}")]
     Depth(Location),
+    /// A transfer re-enters an active IB snapshot instead of returning to it.
+    #[error("cyclic IB transfer at {0:?}")]
+    Cycle(Location),
     /// Header work exhausted.
     #[error("PM4 packet budget exceeded at {0:?}")]
     Budget(Location),
@@ -283,6 +291,9 @@ pub enum WalkError<E: std::error::Error + 'static> {
     /// Snapshot provider is not configured to perform swapping.
     #[error("IB byte-swap mode requires conversion at {0:?}")]
     ByteSwap(Location),
+    /// Snapshot range crosses the end of the 48-bit GPU address space.
+    #[error("IB snapshot leaves the GPU address space at {0:?}")]
+    IbRange(Location),
     /// Address/control bits require unsupported semantics under current policy.
     #[error(
         "IB control {control:#010x} (base high {base_high:#x}) is not allowed by policy at {location:?}"
@@ -312,14 +323,16 @@ struct Frame<'a> {
     offset: usize,
     address: Option<u64>,
     vmid: u8,
+    swap_mode: u8,
 }
 impl<'a> Frame<'a> {
-    fn new(words: &'a [u32], address: Option<u64>, vmid: u8) -> Self {
+    fn new(words: &'a [u32], address: Option<u64>, vmid: u8, swap_mode: u8) -> Self {
         Self {
             words,
             offset: 0,
             address,
             vmid,
+            swap_mode,
         }
     }
 }
@@ -364,8 +377,8 @@ impl<'a, R: MemoryReader> Walker<'a, R> {
         {
             return Err(WalkError::Limits);
         }
-        let mut frames = [Frame::new(&[], None, 0); MAX_DEPTH];
-        frames[0] = Frame::new(root, None, 0);
+        let mut frames = [Frame::new(&[], None, 0, 0); MAX_DEPTH];
+        frames[0] = Frame::new(root, None, 0, 0);
         Ok(Self {
             reader,
             frames,
@@ -479,7 +492,8 @@ impl<'a, R: MemoryReader> Walker<'a, R> {
             return Err(WalkError::EngineMismatch(location));
         }
         let policy = self.limits.ib_policy;
-        if ib.swap_mode() != 0 && !policy.allow_swap {
+        let swap_mode = ib.swap_mode();
+        if swap_mode != 0 && !policy.allow_swap {
             return Err(WalkError::ByteSwap(location));
         }
         let (vmid, vmid_mask) = match policy.vmid_encoding {
@@ -502,6 +516,20 @@ impl<'a, R: MemoryReader> Walker<'a, R> {
         if !ib.chain && self.depth >= self.limits.max_depth {
             return Err(WalkError::Depth(location));
         }
+        if ib.address + u64::from(ib.dwords) * 4 > 1 << 48 {
+            return Err(WalkError::IbRange(location));
+        }
+        // A chain replaces its own frame. Transitions among replaced frames
+        // remain bounded by the packet and dword budgets.
+        let active = self.depth - usize::from(ib.chain);
+        if self.frames[..active].iter().any(|frame| {
+            frame.address == Some(ib.address)
+                && frame.vmid == vmid
+                && frame.swap_mode == swap_mode
+                && u32::try_from(frame.words.len()).ok() == Some(ib.dwords)
+        }) {
+            return Err(WalkError::Cycle(location));
+        }
         let charged = self
             .ib_dwords
             .checked_add(u64::from(ib.dwords))
@@ -514,14 +542,14 @@ impl<'a, R: MemoryReader> Walker<'a, R> {
                 address: ib.address,
                 dwords: ib.dwords,
                 vmid,
-                swap_mode: ib.swap_mode(),
+                swap_mode,
                 control: ib.control,
             })
             .map_err(|error| WalkError::Memory { location, error })?;
         if u32::try_from(words.len()).ok() != Some(ib.dwords) {
             return Err(WalkError::ReadLength(location));
         }
-        let frame = Frame::new(words, Some(ib.address), vmid);
+        let frame = Frame::new(words, Some(ib.address), vmid, swap_mode);
         if ib.chain {
             self.frames[self.depth - 1] = frame;
         } else {
@@ -581,8 +609,7 @@ impl<'a, R: MemoryReader> Walker<'a, R> {
             if self.emitted >= self.limits.max_packets {
                 return Err(WalkError::Budget(location));
             }
-            let packet = Packets::from_offset(frame.words, frame.offset)
-                .next()
+            let packet = Packet::frame_at(frame.words, frame.offset)
                 .ok_or(WalkError::SkipRange)?
                 .map_err(|error| WalkError::Parse { location, error })?;
             frame.offset += packet.dwords();
@@ -951,7 +978,10 @@ mod tests {
     fn recursive_depth_and_zero_read_budget_fail_before_io()
     -> Result<(), Box<dyn std::error::Error>> {
         let call = [0xc002_3f00, 0x1000, 0, 4];
-        let reader = Reader::new(vec![(0x1000, call.to_vec())]);
+        let reader = Reader::new(vec![
+            (0x1000, vec![0xc002_3f00, 0x2000, 0, 4]),
+            (0x2000, vec![0xc002_3f00, 0x3000, 0, 4]),
+        ]);
         let limits = WalkLimits {
             max_depth: 3,
             max_packets: 100,
@@ -988,6 +1018,48 @@ mod tests {
             ),
             Err(WalkError::Limits)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn active_ib_reentry_fails_before_another_read() -> Result<(), Box<dyn std::error::Error>> {
+        let root = [0xc002_3f00, 0x1000, 0, 4];
+        let reader = Reader::new(vec![(0x1000, root.to_vec())]);
+        let mut walker = Walker::new(&root, &reader, WalkLimits::default())?;
+        assert!(matches!(walker.next_step()?, WalkStep::Packet(_)));
+        assert!(matches!(walker.next_step(), Err(WalkError::Cycle(_))));
+        assert_eq!(reader.reads.get(), 1);
+        assert_eq!(walker.ib_dwords_read(), 4);
+        assert!(matches!(walker.next_step()?, WalkStep::Complete));
+
+        let reader = Reader::new(vec![
+            (0x1000, vec![0xc002_3f00, 0x2000, 0, 4]),
+            (0x2000, vec![0xc002_3f00, 0x1000, 0, (1 << 20) | 4]),
+        ]);
+        let mut walker = Walker::new(&root, &reader, WalkLimits::default())?;
+        for _ in 0..2 {
+            assert!(matches!(walker.next_step()?, WalkStep::Packet(_)));
+        }
+        assert!(matches!(walker.next_step(), Err(WalkError::Cycle(_))));
+        assert_eq!(reader.reads.get(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn ib_range_includes_the_last_gpu_dword() -> Result<(), Box<dyn std::error::Error>> {
+        let reader = Reader::new(vec![(0xffff_ffff_fffc, vec![0x8000_0000])]);
+        let mut root = [0xc002_3f00, 0xffff_fffc, 0xffff, 2];
+        let mut walker = Walker::new(&root, &reader, WalkLimits::default())?;
+        assert!(matches!(walker.next_step(), Err(WalkError::IbRange(_))));
+        assert_eq!(reader.reads.get(), 0);
+        assert_eq!(walker.ib_dwords_read(), 0);
+
+        root[3] = 1;
+        assert_eq!(
+            collect(&mut Walker::new(&root, &reader, WalkLimits::default())?)?.len(),
+            2
+        );
+        assert_eq!(reader.reads.get(), 1);
         Ok(())
     }
 

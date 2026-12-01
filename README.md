@@ -6,10 +6,10 @@
 
 Safe AMD gfx7 (Sea Islands) PM4 command-stream framing, decoding, building, indirect-buffer walking, and register shadow state in pure Rust.
 
-- Safe Rust only (`#![forbid(unsafe_code)]`) with a single runtime dependency (`thiserror`).
+- Safe `no_std` Rust with `alloc` and a single runtime dependency (`thiserror`).
 - Zero-copy packet framing (`Packets`, `Packet`) preserving raw headers and payloads, plus typed gfx7 payload decoding (`Decoded`, `Opcode`) that keeps unfamiliar opcodes intact and refuses known unmodeled operations explicitly.
 - Checked command-stream emission (`CommandBuilder`, `FixedSink`, `CommandSink`) with atomic appends, zeroed reservations, and patches.
-- Resumable, bounded indirect-buffer walker (`Walker`, `MemoryReader`, `WalkLimits`, `IbPolicy`) with depth, packet, and IB-dword budgets, explicit predicate/`COND_EXEC` decisions, VMID filtering, and graphics/constant engine separation.
+- Resumable indirect-buffer walker (`Walker`, `MemoryReader`, `WalkLimits`, `IbPolicy`) with active-cycle and address-range checks, depth, packet, and IB-dword budgets, explicit predicate/`COND_EXEC` decisions, VMID filtering, and graphics/constant engine separation.
 - Dense shadow register state (`StateTracker`) covering config, shader, context, and uconfig windows with separate known and dirty bitsets, hierarchical dirty iteration, and zero allocation during packet processing.
 - Typed gfx7 register descriptors and checked bit fields (`regs`, `Register`, `RegisterField`, `Field`) alongside diagnostic lookup (`register_info`).
 
