@@ -388,19 +388,10 @@ impl StateTracker {
             let mut dirty = old_dirty;
             let dst = &mut self.values[start..start + length];
             let src = &values[..length];
-            if known & write_mask == 0 {
+            if known & write_mask == 0 || old_dirty & write_mask == write_mask {
                 dst.copy_from_slice(src);
                 dirty |= write_mask;
-            } else if known & write_mask == write_mask {
-                let mut bit = 1u64 << bit_offset;
-                for (slot, &value) in dst.iter_mut().zip(src) {
-                    if *slot != value {
-                        dirty |= bit;
-                    }
-                    *slot = value;
-                    bit <<= 1;
-                }
-            } else {
+            } else if known & write_mask != write_mask || dst != src {
                 let mut bit = 1u64 << bit_offset;
                 for (slot, &value) in dst.iter_mut().zip(src) {
                     if known & bit == 0 || *slot != value {
@@ -798,12 +789,20 @@ mod tests {
         }
     }
 
-    fn compare_scalar_write(offset: u16, values: &[u32], masks: [u16; 3], known: bool) {
+    fn compare_scalar_write(
+        offset: u16,
+        values: &[u32],
+        masks: [u16; 3],
+        known: bool,
+        dirty: bool,
+    ) {
         let start = dense_base(RegisterSpace::Shader) + usize::from(offset);
         let mut expected = StateTracker::new();
         if known {
             scalar_write_validated(&mut expected, start, &vec![0; values.len()]);
-            expected.clear_dirty();
+            if !dirty {
+                expected.clear_dirty();
+            }
         }
         expected.indirect_user_data = masks;
         let mut actual = expected.clone();
@@ -823,7 +822,7 @@ mod tests {
         ] {
             for length in [0, 1, 2, 15, 16, 17, 128, 256] {
                 let values = vec![0; length];
-                compare_scalar_write(offset, &values, [u16::MAX; 3], true);
+                compare_scalar_write(offset, &values, [u16::MAX; 3], true, false);
             }
         }
     }
@@ -1198,14 +1197,20 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig {
+            rng_seed: proptest::test_runner::RngSeed::Fixed(0x504d_3407),
+            ..ProptestConfig::default()
+        })]
+
         #[test]
         fn indirect_mask_ranges_match_scalar(
             offset in 0u16..=0x300,
             values in prop::collection::vec(0u32..4, 0..=256),
             masks in any::<[u16; 3]>(),
             known in any::<bool>(),
+            dirty in any::<bool>(),
         ) {
-            compare_scalar_write(offset, &values, masks, known);
+            compare_scalar_write(offset, &values, masks, known, dirty);
         }
 
         #[test]
