@@ -1,6 +1,6 @@
 [package]
 name = "amd-pm4"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.94"
 description = "Safe AMD gfx7 PM4 command-stream framing, decoding, builder, IB walker, and register shadow state"
