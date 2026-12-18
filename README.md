@@ -4,7 +4,7 @@
 [![docs.rs](https://img.shields.io/docsrs/amd-pm4)](https://docs.rs/amd-pm4)
 [![CI](https://github.com/peakoshi/amd-pm4/actions/workflows/ci.yml/badge.svg)](https://github.com/peakoshi/amd-pm4/actions/workflows/ci.yml)
 
-Safe AMD gfx7 (Sea Islands) PM4 command-stream framing, decoding, building, indirect-buffer walking, and register shadow state in pure Rust.
+Decode, build, walk indirect buffers, and track register shadow state for AMD gfx7 (Sea Islands) PM4 command streams in pure safe Rust.
 
 - Safe `no_std` Rust with `alloc` and a single runtime dependency (`thiserror`).
 - Zero-copy packet framing (`Packets`, `Packet`) preserving raw headers and payloads, plus typed gfx7 payload decoding (`Decoded`, `Opcode`) that keeps unfamiliar opcodes intact and refuses known unmodeled operations explicitly.
